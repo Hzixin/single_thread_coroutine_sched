@@ -172,7 +172,9 @@ TEST(async_read_test) {
     // 写入端
     sched.spawn([fd2]() {
         const char* msg = "Hello";
-        write(fd2, msg, 5);
+        if (write(fd2, msg, 5) < 0) {
+            // 写入失败，忽略
+        }
         close(fd2);
     });
     

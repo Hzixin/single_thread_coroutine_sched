@@ -151,7 +151,9 @@ void Scheduler::remove_timer(int timer_fd) {
 void Scheduler::handle_timer_event(int timer_fd) {
     // 读取timerfd以清除事件
     uint64_t expirations;
-    read(timer_fd, &expirations, sizeof(expirations));
+    if (read(timer_fd, &expirations, sizeof(expirations)) < 0) {
+        // 读取失败，忽略错误
+    }
     
     // 先检查是否有回调
     auto cb_it = timer_callbacks.find(timer_fd);

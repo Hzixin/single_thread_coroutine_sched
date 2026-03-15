@@ -170,7 +170,7 @@ bool send_request(int sock, const std::string& request, std::string& response, i
 }
 
 // 工作线程函数
-void worker_thread(const BenchmarkConfig& config, BenchmarkStats& stats, int thread_id) {
+void worker_thread(const BenchmarkConfig& config, BenchmarkStats& stats, int /* thread_id */) {
     int requests_per_thread = config.total_requests / config.threads;
     int requests_made = 0;
     

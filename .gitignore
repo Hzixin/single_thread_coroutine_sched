@@ -1,5 +1,23 @@
-tags
+# 编译产物
 server
+benchmark
+test
+*.o
+*.out
+
+# 编辑器/IDE
+tags
 *.swp
+*.swo
+.idea/
+.vscode/
+*.code-workspace
+
+# 调试文件
 core.*
 breakpoints.txt
+.gdb_history
+
+# 系统文件
+.DS_Store
+Thumbs.db
