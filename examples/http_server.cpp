@@ -1,0 +1,95 @@
+/**
+ * @file http_server.cpp
+ * @brief HTTP服务器示例 - 展示如何使用协程库构建高性能服务器
+ */
+
+#include <coroutine/coroutine.hpp>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <cstring>
+#include <unistd.h>
+#include <iostream>
+
+constexpr int PORT = 3333;
+const char* HTTP_RESPONSE = 
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Type: text/html\r\n"
+    "Content-Length: 13\r\n"
+    "\r\n"
+    "Hello World!\n";
+
+void handle_client(int client_fd) {
+    char buf[1024];
+    
+    // 使用带超时的读取，防止慢速攻击
+    ssize_t n = coroutine::async_read_timeout(client_fd, buf, sizeof(buf) - 1, 5000);
+    
+    if (n > 0) {
+        buf[n] = '\0';
+        // 写入响应
+        coroutine::async_write_timeout(client_fd, HTTP_RESPONSE, strlen(HTTP_RESPONSE), 5000);
+    }
+    
+    close(client_fd);
+}
+
+int main() {
+    // 创建服务器socket
+    int server_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (server_fd == -1) {
+        perror("socket");
+        return 1;
+    }
+    
+    // 设置地址复用
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+    
+    // 绑定地址
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    
+    if (bind(server_fd, (struct sockaddr*)&addr, sizeof(addr)) == -1) {
+        perror("bind");
+        close(server_fd);
+        return 1;
+    }
+    
+    // 监听
+    if (listen(server_fd, SOMAXCONN) == -1) {
+        perror("listen");
+        close(server_fd);
+        return 1;
+    }
+    
+    std::cout << "HTTP Server listening on port " << PORT << std::endl;
+    
+    // 创建调度器
+    coroutine::Scheduler sched;
+    
+    // 创建接受连接的协程
+    sched.spawn([&]() {
+        while (true) {
+            int client_fd = coroutine::async_accept(server_fd, nullptr, nullptr);
+            if (client_fd == -1) {
+                continue;
+            }
+            
+            // 为每个连接创建独立协程
+            sched.spawn([client_fd]() {
+                handle_client(client_fd);
+            });
+        }
+    });
+    
+    // 运行事件循环
+    sched.event_loop();
+    
+    close(server_fd);
+    return 0;
+}

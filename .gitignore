@@ -4,6 +4,7 @@ benchmark
 test
 *.o
 *.out
+build/
 
 # 编辑器/IDE
 tags
