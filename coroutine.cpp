@@ -92,6 +92,9 @@ void Scheduler::resume(int fd) {
     auto it = fd_to_coro.find(fd);
     if (it != fd_to_coro.end()) {
         Coroutine* coro = it->second;
+        // 先清除映射，协程会在需要时重新注册
+        fd_to_coro.erase(it);
+        
         auto coro_it = std::find(coroutines.begin(), coroutines.end(), coro);
         if (coro_it != coroutines.end()) {
             current_coro = std::distance(coroutines.begin(), coro_it);
