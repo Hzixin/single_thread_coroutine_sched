@@ -20,6 +20,12 @@ public:
     bool has_task() const;
     bool is_stopped() const;
     void shutdown();
+    
+    // 等待所有任务完成
+    void wait_all();
+    
+    // 取消所有待处理任务
+    void cancel_all();
 
 private:
     void worker_routine();
@@ -28,6 +34,7 @@ private:
     Scheduler& sched_;
     int pool_size_;
     std::atomic<bool> stop_{false};
+    std::atomic<int> active_workers_{0};
 };
 
 // 简单任务执行器 - 每个任务创建一个新协程

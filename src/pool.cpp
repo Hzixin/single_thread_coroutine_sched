@@ -4,7 +4,7 @@
 namespace coroutine {
 
 CoroutinePool::CoroutinePool(Scheduler& scheduler, int size)
-    : sched_(scheduler), pool_size_(size) {
+    : sched_(scheduler), pool_size_(size), active_workers_(size) {
     for (int i = 0; i < pool_size_; ++i) {
         sched_.spawn([this]() { worker_routine(); });
     }
@@ -34,11 +34,27 @@ void CoroutinePool::shutdown() {
     stop_.store(true);
 }
 
+void CoroutinePool::wait_all() {
+    // 单线程环境下，等待任务队列清空
+    // 注意：调用者需要在event_loop中调用或确保调度器正在运行
+    while (!task_queue_.empty() || active_workers_.load() < pool_size_) {
+        sched_.yield();
+    }
+}
+
+void CoroutinePool::cancel_all() {
+    // 清空任务队列
+    while (!task_queue_.empty()) {
+        task_queue_.pop();
+    }
+    stop_.store(true);
+}
+
 void CoroutinePool::worker_routine() {
     while (!stop_.load()) {
         if (task_queue_.empty()) {
-            sched_.yield();
-            continue;
+            // 队列为空时退出循环，避免无限自旋
+            break;
         }
         
         std::function<void()> task = std::move(task_queue_.front());
@@ -48,6 +64,7 @@ void CoroutinePool::worker_routine() {
             task();
         }
     }
+    active_workers_--;
 }
 
 // SimpleTaskExecutor
