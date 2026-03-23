@@ -12,7 +12,7 @@ namespace coroutine {
 
 // 内部辅助函数：注册或修改fd的epoll事件
 void register_fd_event(int fd, uint32_t events) {
-    assert(fd > 0);
+    assert(fd >= 0);
     Scheduler* sched = Scheduler::current();
     if (!sched) throw std::runtime_error("No scheduler in this thread");
     
@@ -29,8 +29,16 @@ void register_fd_event(int fd, uint32_t events) {
     
     // 设置非阻塞
     int flags = fcntl(fd, F_GETFL, 0);
-    if (!(flags & O_NONBLOCK)) {
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+        throw std::runtime_error("fcntl failed");
+    }
+}
+
+// 内部辅助函数：从epoll移除fd
+static void unregister_fd_event(int fd) {
+    Scheduler* sched = Scheduler::current();
+    if (sched) {
+        epoll_ctl(sched->epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
     }
 }
 
@@ -113,7 +121,12 @@ int async_accept(int sockfd, struct sockaddr* addr, socklen_t* addrlen) {
         return -1;
     }
     
-    fcntl(client_fd, F_SETFL, O_NONBLOCK);
+    // 设置非阻塞并检查返回值
+    int flags = fcntl(client_fd, F_GETFL, 0);
+    if (flags == -1 || fcntl(client_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+        close(client_fd);
+        return -1;
+    }
     return client_fd;
 }
 
@@ -127,6 +140,7 @@ ssize_t async_read_timeout(int fd, void* buf, size_t count, uint64_t timeout_ms)
     ssize_t total_read = 0;
     char* ptr = static_cast<char*>(buf);
     bool timed_out = false;
+    bool registered = false;  // 标记是否注册了epoll事件
     
     while (total_read < (ssize_t)count) {
         ssize_t n = read(fd, ptr + total_read, count - total_read);
@@ -142,6 +156,7 @@ ssize_t async_read_timeout(int fd, void* buf, size_t count, uint64_t timeout_ms)
             if (total_read > 0) break;
             
             register_fd_event(fd, EPOLLIN);
+            registered = true;
             sched->fd_to_coro[fd] = sched->coroutines[sched->current_coro];
             sched->timer_to_coro[timer_fd] = sched->coroutines[sched->current_coro];
             
@@ -150,12 +165,22 @@ ssize_t async_read_timeout(int fd, void* buf, size_t count, uint64_t timeout_ms)
             if (sched->fd_to_coro.find(fd) != sched->fd_to_coro.end()) {
                 timed_out = true;
                 sched->fd_to_coro.erase(fd);
+                // 超时后从epoll移除fd
+                if (registered) {
+                    unregister_fd_event(fd);
+                    registered = false;
+                }
                 break;
             }
             sched->timer_to_coro.erase(timer_fd);
             continue;
         }
         break;
+    }
+    
+    // 清理：从epoll移除fd
+    if (registered) {
+        unregister_fd_event(fd);
     }
     
     if (sched->timer_to_coro.find(timer_fd) != sched->timer_to_coro.end()) {
@@ -180,6 +205,7 @@ ssize_t async_write_timeout(int fd, const void* buf, size_t count, uint64_t time
     ssize_t total_written = 0;
     const char* ptr = static_cast<const char*>(buf);
     bool timed_out = false;
+    bool registered = false;
     
     while (total_written < (ssize_t)count) {
         ssize_t n = write(fd, ptr + total_written, count - total_written);
@@ -193,6 +219,7 @@ ssize_t async_write_timeout(int fd, const void* buf, size_t count, uint64_t time
         
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             register_fd_event(fd, EPOLLOUT);
+            registered = true;
             sched->fd_to_coro[fd] = sched->coroutines[sched->current_coro];
             sched->timer_to_coro[timer_fd] = sched->coroutines[sched->current_coro];
             
@@ -201,12 +228,21 @@ ssize_t async_write_timeout(int fd, const void* buf, size_t count, uint64_t time
             if (sched->fd_to_coro.find(fd) != sched->fd_to_coro.end()) {
                 timed_out = true;
                 sched->fd_to_coro.erase(fd);
+                if (registered) {
+                    unregister_fd_event(fd);
+                    registered = false;
+                }
                 break;
             }
             sched->timer_to_coro.erase(timer_fd);
             continue;
         }
         break;
+    }
+    
+    // 清理：从epoll移除fd
+    if (registered) {
+        unregister_fd_event(fd);
     }
     
     if (sched->timer_to_coro.find(timer_fd) != sched->timer_to_coro.end()) {

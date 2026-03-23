@@ -21,27 +21,27 @@ Coroutine::~Coroutine() {
 }
 
 Scheduler::Scheduler() {
+    if (instance != nullptr) {
+        throw std::runtime_error("Scheduler already exists in this thread");
+    }
+    
     epoll_fd = epoll_create1(0);
     if (epoll_fd == -1) {
         throw std::runtime_error("epoll_create1 failed");
     }
-    if (instance == nullptr) {
-        instance = this;
-    }
+    instance = this;
 }
 
 Scheduler::~Scheduler() {
     // 清理所有协程
     for (auto coro : coroutines) {
+        if (coro->stack) {
+            delete[] coro->stack;
+        }
         delete coro;
     }
     coroutines.clear();
-    
-    // 清理fdcontext
-    for (auto& pair : fd_to_ctx) {
-        delete pair.second;
-    }
-    fd_to_ctx.clear();
+    coro_to_index.clear();
     
     // 清理定时器
     for (int timer_fd : active_timers_) {
@@ -50,6 +50,11 @@ Scheduler::~Scheduler() {
     active_timers_.clear();
     
     close(epoll_fd);
+    
+    // 清除单例指针
+    if (instance == this) {
+        instance = nullptr;
+    }
 }
 
 // 静态函数作为makecontext的入口
@@ -82,7 +87,11 @@ void Scheduler::spawn(std::function<void()> f) {
     coro->ctx.uc_link = &main_ctx;
     
     makecontext(&coro->ctx, (void(*)())coroutine_entry, 1, coro);
+    
+    // 添加到向量末尾，并更新索引映射
+    size_t idx = coroutines.size();
     coroutines.push_back(coro);
+    coro_to_index[coro] = idx;
 }
 
 void Scheduler::yield() {
@@ -97,9 +106,10 @@ void Scheduler::resume(int fd) {
         Coroutine* coro = it->second;
         fd_to_coro.erase(it);
         
-        auto coro_it = std::find(coroutines.begin(), coroutines.end(), coro);
-        if (coro_it != coroutines.end()) {
-            current_coro = std::distance(coroutines.begin(), coro_it);
+        // 使用哈希映射 O(1) 查找协程索引
+        auto idx_it = coro_to_index.find(coro);
+        if (idx_it != coro_to_index.end()) {
+            current_coro = idx_it->second;
             swapcontext(&main_ctx, &coro->ctx);
         }
     }
@@ -163,9 +173,10 @@ void Scheduler::handle_timer_event(int timer_fd) {
     auto coro_it = timer_to_coro.find(timer_fd);
     if (coro_it != timer_to_coro.end()) {
         Coroutine* coro = coro_it->second;
-        auto it = std::find(coroutines.begin(), coroutines.end(), coro);
-        if (it != coroutines.end()) {
-            current_coro = std::distance(coroutines.begin(), it);
+        // 使用哈希映射 O(1) 查找协程索引
+        auto idx_it = coro_to_index.find(coro);
+        if (idx_it != coro_to_index.end()) {
+            current_coro = idx_it->second;
             timer_to_coro.erase(timer_fd);
             swapcontext(&main_ctx, &coro->ctx);
         }
@@ -175,12 +186,6 @@ void Scheduler::handle_timer_event(int timer_fd) {
 void Scheduler::cleanup_fd(int fd) {
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
     fd_to_coro.erase(fd);
-    
-    auto ctx_it = fd_to_ctx.find(fd);
-    if (ctx_it != fd_to_ctx.end()) {
-        delete ctx_it->second;
-        fd_to_ctx.erase(fd);
-    }
 }
 
 void Scheduler::cleanup_coroutine(Coroutine* coro) {
@@ -198,11 +203,18 @@ void Scheduler::event_loop() {
             Coroutine* coro = *it;
             if (coro->state == CoroutineState::FINISH || coro->state == CoroutineState::EXCEPT) {
                 cleanup_coroutine(coro);
+                coro_to_index.erase(coro);  // 从索引映射中移除
                 delete coro;
                 it = coroutines.erase(it);
             } else {
                 ++it;
             }
+        }
+        
+        // 重建索引映射（因为erase可能改变向量元素位置）
+        coro_to_index.clear();
+        for (size_t i = 0; i < coroutines.size(); ++i) {
+            coro_to_index[coroutines[i]] = i;
         }
         
         // 处理IO事件

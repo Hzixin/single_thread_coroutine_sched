@@ -29,7 +29,7 @@ enum class CoroutineState {
 };
 
 // 前向声明
-struct fdcontext;
+// fdcontext 已移除，不再使用
 
 // 协程结构
 struct Coroutine {
@@ -70,6 +70,7 @@ public:
     std::unordered_map<int, Coroutine*> fd_to_coro;
     std::unordered_map<int, Coroutine*> timer_to_coro;
     std::unordered_map<int, std::function<void()>> timer_callbacks;
+    std::unordered_map<Coroutine*, size_t> coro_to_index;  // 协程到索引的映射，O(1)查找
     int current_coro = -1;
     
     // 定时器管理
@@ -85,18 +86,6 @@ private:
     ucontext_t main_ctx;
     static thread_local Scheduler* instance;
     std::set<int> active_timers_;
-    std::unordered_map<int, fdcontext*> fd_to_ctx;
-};
-
-// fdcontext定义
-struct fdcontext {
-    int fd;
-    struct fdevent {
-        Coroutine* coro;
-        std::function<void()> cb;
-    };
-    fdevent read;
-    fdevent write;
 };
 
 } // namespace coroutine
